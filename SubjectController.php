@@ -1,0 +1,224 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Subject;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Validator;
+
+class SubjectController extends Controller
+{
+    /**
+     * Display a listing of the resource.
+     */
+    public function index(Request $request)
+    {
+        $query = Subject::query();
+        
+        // Search functionality
+        if ($request->filled('search')) {
+            $search = $request->get('search');
+            $query->where(function($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")
+                  ->orWhere('subject_code', 'like', "%{$search}%")
+                  ->orWhere('description', 'like', "%{$search}%");
+            });
+        }
+        
+        // Filter by program
+        if ($request->filled('program')) {
+            $query->where('program', $request->get('program'));
+        }
+        
+        // Filter by status
+        if ($request->filled('status')) {
+            $query->where('is_active', $request->get('status') === 'active');
+        }
+        
+        $subjects = $query->withCount('surveys')
+            ->withAvg('surveys', 'rating')
+            ->orderBy('program')
+            ->orderBy('name')
+            ->paginate(15);
+        
+        return view('subjects.index', compact('subjects'));
+    }
+
+    /**
+     * Show the form for creating a new resource.
+     */
+    public function create()
+    {
+        return view('subjects.create');
+    }
+
+    /**
+     * Store a newly created resource in storage.
+     */
+    public function store(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'subject_code' => 'required|string|max:50|unique:subjects,subject_code',
+            'name' => 'required|string|max:255',
+            'program' => 'required|string|max:255',
+            'description' => 'nullable|string|max:1000',
+            'is_active' => 'nullable|boolean'
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'errors' => $validator->errors()
+            ], 422);
+        }
+
+        try {
+            $subject = Subject::create([
+                'subject_code' => $request->subject_code,
+                'name' => $request->name,
+                'program' => $request->program,
+                'description' => $request->description,
+                'is_active' => $request->has('is_active')
+            ]);
+            
+            return response()->json([
+                'success' => true,
+                'message' => 'Subject created successfully!',
+                'subject' => $subject
+            ]);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'An error occurred while creating the subject.'
+            ], 500);
+        }
+    }
+
+    /**
+     * Display the specified resource.
+     */
+    public function show(string $id)
+    {
+        $subject = Subject::with('surveys')
+            ->withCount('surveys')
+            ->withAvg('surveys', 'rating')
+            ->findOrFail($id);
+        
+        $sentimentStats = $subject->getSentimentStats();
+        
+        return view('subjects.show', compact('subject', 'sentimentStats'));
+    }
+
+    /**
+     * Show the form for editing the specified resource.
+     */
+    public function edit(string $id)
+    {
+        $subject = Subject::findOrFail($id);
+        
+        // Return JSON for AJAX requests
+        if (request()->ajax()) {
+            return response()->json($subject);
+        }
+        
+        return view('subjects.edit', compact('subject'));
+    }
+
+    /**
+     * Update the specified resource in storage.
+     */
+    public function update(Request $request, string $id)
+    {
+        $subject = Subject::findOrFail($id);
+        
+        // Debug: Log the request data
+        \Log::info('Update subject request data:', $request->all());
+        
+        $validator = Validator::make($request->all(), [
+            'subject_code' => 'required|string|max:50|unique:subjects,subject_code,' . $id,
+            'name' => 'required|string|max:255',
+            'program' => 'required|string|max:255',
+            'description' => 'nullable|string|max:1000',
+            'is_active' => 'nullable|boolean'
+        ]);
+
+        if ($validator->fails()) {
+            \Log::error('Subject update validation failed:', $validator->errors()->toArray());
+            return response()->json([
+                'success' => false,
+                'errors' => $validator->errors()
+            ], 422);
+        }
+
+        try {
+            $subject->update([
+                'subject_code' => $request->subject_code,
+                'name' => $request->name,
+                'program' => $request->program,
+                'description' => $request->description,
+                'is_active' => $request->has('is_active')
+            ]);
+            
+            return response()->json([
+                'success' => true,
+                'message' => 'Subject updated successfully!',
+                'subject' => $subject
+            ]);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'An error occurred while updating the subject.'
+            ], 500);
+        }
+    }
+
+    /**
+     * Remove the specified resource from storage.
+     */
+    public function destroy(string $id)
+    {
+        $subject = Subject::findOrFail($id);
+        
+        // Check if subject has surveys
+        if ($subject->surveys()->count() > 0) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Cannot delete subject with existing surveys.'
+            ], 422);
+        }
+        
+        try {
+            $subject->delete();
+            
+            return response()->json([
+                'success' => true,
+                'message' => 'Subject deleted successfully!'
+            ]);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'An error occurred while deleting the subject.'
+            ], 500);
+        }
+    }
+
+    /**
+     * Get subjects for AJAX requests
+     */
+    public function getSubjects(Request $request)
+    {
+        $query = Subject::active();
+        
+        if ($request->filled('program')) {
+            $query->where('program', $request->program);
+        }
+        
+        if ($request->filled('search')) {
+            $query->where('name', 'like', "%{$request->search}%");
+        }
+        
+        $subjects = $query->get(['id', 'name', 'subject_code', 'program']);
+        
+        return response()->json($subjects);
+    }
+}
